@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SG Banks Log Regression Channels</title>
+<style>
+  :root { --bg:#0f1419; --panel:#161c23; --line:#26303b; --text:#d7dde4; --muted:#8693a1; --up:#26a69a; --down:#ef5350; --mid:#f5b400; --accent:#f5a623; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg button { background:#0b0f14; color:var(--muted); border:0; padding:6px 14px; cursor:pointer; font-size:13px; }
+  .seg button.on { background:var(--accent); color:#111; font-weight:600; }
+  a { color:var(--accent); text-decoration:none; font-size:12px; } a:hover { text-decoration:underline; }
+  .meta { color:var(--muted); font-size:12px; }
+  .legend { display:flex; gap:12px; font-size:12px; color:var(--muted); flex-wrap:wrap; }
+  .legend i { display:inline-block; width:16px; height:0; border-top:2px solid; vertical-align:middle; margin-right:4px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:12px 16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px 8px; min-width:0; }
+  .card h2 { font-size:14px; margin:0 0 2px; display:flex; justify-content:space-between; gap:8px; }
+  .card h2 .meta { font-weight:400; }
+  .cv { position:relative; height:340px; margin-top:4px; }
+  canvas { display:block; width:100%; height:100%; cursor:crosshair; }
+  .tip { position:absolute; left:6px; top:4px; font-size:11.5px; background:rgba(15,20,25,.85); padding:3px 7px; border-radius:4px; pointer-events:none; white-space:nowrap; }
+  .stats { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; margin-top:6px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .stats b { color:var(--text); font-weight:600; }
+  .note { color:var(--accent); font-size:11.5px; }
+  .ov { padding:0 16px 16px; }
+  .ov table { border-collapse:collapse; width:100%; background:var(--panel); border:1px solid var(--line); border-radius:8px; font-size:12.5px; font-variant-numeric:tabular-nums; }
+  .ov th, .ov td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; }
+  .ov th:first-child, .ov td:first-child { text-align:left; }
+  .ov th { color:var(--muted); font-weight:500; }
+  .ov tr.sel td { background:#1c2630; }
+  .ov td.click { cursor:pointer; }
+  footer { padding:0 16px 20px; color:var(--muted); font-size:11.5px; max-width:1100px; }
+  @media (max-width: 900px) { .grid { grid-template-columns:1fr; } .cv { height:300px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SG Banks · Log Regression Channels</h1>
+  <span class="seg" id="banks"></span>
+  <span class="legend">
+    <span><i style="border-color:#26a69a"></i>100%</span>
+    <span><i style="border-color:#26a69a;border-top-style:dashed"></i>75%</span>
+    <span><i style="border-color:#f5b400"></i>50% regression</span>
+    <span><i style="border-color:#ef5350;border-top-style:dashed"></i>25%</span>
+    <span><i style="border-color:#ef5350"></i>0%</span>
+  </span>
+  <a href="swing.html">Swing channel &amp; signals →</a>
+  <span class="meta" id="updated"></span>
+</header>
+<div class="grid" id="grid"></div>
+<div class="ov"><table id="ov"></table></div>
+<footer>
+  <b>How the lines are drawn.</b> The <b>50%</b> line is a least-squares linear regression of log(close) against calendar time over the period, so it is straight on the log price axis and its slope is a constant % growth per year.
+  The <b>100%</b> line is parallel to it and touches the highest daily high (the peak furthest above the 50% line on the log scale). The <b>0%</b> line is parallel and touches the lowest daily low.
+  <b>75%</b> sits halfway between 50% and 100%; <b>25%</b> halfway between 0% and 50% (halfway on the log scale).
+  <b>Position</b> = where the latest close sits: 0% on the trough line, 50% on the regression line, 100% on the peak line.
+  R² shows how well a straight trend fits (1 = perfect). Prices are unadjusted daily OHLC from Yahoo Finance, refreshed each weekday evening. Hover a chart to read values. Not financial advice.
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const BANKS = [["D05","DBS"],["O39","OCBC"],["U11","UOB"],["S68","SGX"]];
+const PERIODS = [["10Y",120],["5Y",60],["2Y",24],["6M",6]];
+const COL = { bg:"#161c23", grid:"#222b35", text:"#8693a1", up:"#26a69a", down:"#ef5350", price:"#d7dde4",
+              lines:{0:"#ef5350",25:"#ef5350",50:"#f5b400",75:"#26a69a",100:"#26a69a"} };
+const DAY = 86400000, YR = 365.25;
+const DATA = {}; let cur = "D05"; const panels = [];
+
+// ───────── maths ─────────
+function channel(bars) {
+  const t0 = Date.parse(bars[0].time), n = bars.length;
+  const x = bars.map(b => (Date.parse(b.time) - t0) / DAY), y = bars.map(b => Math.log10(b.close));
+  let sx=0, sy=0, sxx=0, sxy=0; for (let i=0;i<n;i++){ sx+=x[i]; sy+=y[i]; sxx+=x[i]*x[i]; sxy+=x[i]*y[i]; }
+  const b = (n*sxy - sx*sy) / (n*sxx - sx*sx), a = (sy - b*sx) / n;
+  let ssr=0, sst=0, my=sy/n, hi=-Infinity, lo=Infinity, hiI=0, loI=0;
+  for (let i=0;i<n;i++){ const f=a+b*x[i]; ssr+=(y[i]-f)**2; sst+=(y[i]-my)**2;
+    const h=Math.log10(bars[i].high)-f, l=Math.log10(bars[i].low)-f; if(h>hi){hi=h;hiI=i;} if(l<lo){lo=l;loI=i;} }
+  const off = { 0:lo, 25:lo/2, 50:0, 75:hi/2, 100:hi };
+  const fit = xd => a + b*xd;
+  const level = (k, i) => Math.pow(10, fit(x[i]) + off[k]);
+  const pos = i => { const r = y[i] - fit(x[i]); return r >= 0 ? 50 + 50*r/hi : 50 - 50*r/lo; };
+  return { x, a, b, hi, lo, hiI, loI, off, level, pos, r2: sst > 0 ? 1 - ssr/sst : 0, slopeYr: Math.pow(10, b*YR) - 1 };
+}
+function slice(all, months) {
+  const end = new Date(all[all.length-1].time + "T00:00:00Z"); const st = new Date(end); st.setUTCMonth(st.getUTCMonth() - months);
+  const s = st.toISOString().slice(0,10); const out = all.filter(b => b.time > s);
+  const short = Date.parse(all[0].time) > Date.parse(s) + 20*DAY;
+  return { bars: out, short };
+}
+
+// ───────── panel drawing ─────────
+function makePanel(label, months) {
+  const card = document.createElement("div"); card.className = "card";
+  card.innerHTML = `<h2><span>${label}</span><span class="meta"></span></h2><div class="cv"><canvas></canvas><div class="tip"></div></div><div class="stats"></div>`;
+  $("grid").appendChild(card);
+  const p = { card, months, label, cv: card.querySelector("canvas"), tip: card.querySelector(".tip"), hover: null };
+  p.cv.addEventListener("mousemove", e => { const r = p.cv.getBoundingClientRect(); p.hover = { x:e.clientX-r.left, y:e.clientY-r.top }; drawPanel(p); });
+  p.cv.addEventListener("mouseleave", () => { p.hover = null; drawPanel(p); });
+  panels.push(p); return p;
+}
+const PAD = { l:6, r:84, t:8, b:20 };
+function drawPanel(p) {
+  const cv = p.cv, ctx = cv.getContext("2d"), dpr = window.devicePixelRatio || 1, rc = cv.getBoundingClientRect();
+  const W = rc.width, H = rc.height; cv.width = W*dpr; cv.height = H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle = COL.bg; ctx.fillRect(0,0,W,H);
+  const B = p.bars, C = p.ch; if (!B || B.length < 10) { p.tip.textContent = "Not enough data"; return; }
+  const n = B.length, x0 = C.x[0], x1 = C.x[n-1];
+  // y range (log) includes prices and all channel lines
+  let ymin = Infinity, ymax = -Infinity;
+  for (const b of B) { ymin = Math.min(ymin, b.low); ymax = Math.max(ymax, b.high); }
+  for (const k of [0,100]) for (const i of [0, n-1]) { const v = C.level(k,i); ymin = Math.min(ymin, v); ymax = Math.max(ymax, v); }
+  const lmin = Math.log10(ymin), lmax = Math.log10(ymax), padL = (lmax-lmin)*0.05;
+  const L0 = lmin - padL, L1 = lmax + padL, pw = W - PAD.l - PAD.r, ph = H - PAD.t - PAD.b;
+  const X = xd => PAD.l + (xd - x0) / Math.max(1, x1 - x0) * pw;
+  const Y = v => PAD.t + (L1 - Math.log10(v)) / (L1 - L0) * ph;
+  // log-axis ticks
+  ctx.font = "10.5px sans-serif"; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+  const ticks = logTicks(Math.pow(10,L0), Math.pow(10,L1), ph);
+  for (const v of ticks) { const y = Y(v); ctx.strokeStyle = COL.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(W-PAD.r, y); ctx.stroke();
+    ctx.fillStyle = "#5d6875"; ctx.textBaseline = "bottom"; ctx.fillText(v >= 100 ? v.toFixed(0) : +v.toFixed(2), PAD.l + 3, y - 1); }
+  // time ticks
+  ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillStyle = COL.text;
+  const yearsSpan = (x1 - x0) / YR; let lastX = -1e9, prev = "";
+  for (let i = 0; i < n; i++) { const t = B[i].time, key = yearsSpan > 3 ? t.slice(0,4) : t.slice(0,7);
+    if (prev && key !== prev && (yearsSpan > 3 || yearsSpan < 1 || ["01","04","07","10"].includes(t.slice(5,7)))) { const x = X(C.x[i]);
+      if (x - lastX > 46) { ctx.strokeStyle = COL.grid; ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, H-PAD.b); ctx.stroke();
+        ctx.fillText(yearsSpan > 3 ? key : (t.slice(5,7) === "01" ? t.slice(0,4) : mon(t)), x, H-PAD.b+4); lastX = x; } }
+    prev = key; }
+  // price: candles when there is room, otherwise a close line with a faint high-low range
+  const bw = pw / n;
+  ctx.save(); ctx.beginPath(); ctx.rect(PAD.l, PAD.t, pw, ph); ctx.clip();
+  if (bw >= 3) {
+    for (const [i, b] of B.entries()) { const x = X(C.x[i]), up = b.close >= b.open; ctx.strokeStyle = ctx.fillStyle = up ? COL.up : COL.down;
+      ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(Math.round(x)+.5, Y(b.high)); ctx.lineTo(Math.round(x)+.5, Y(b.low)); ctx.stroke();
+      const w = Math.max(1, bw*0.6), yo = Y(b.open), yc = Y(b.close); ctx.fillRect(x-w/2, Math.min(yo,yc), w, Math.max(1, Math.abs(yc-yo))); }
+  } else {
+    ctx.fillStyle = "rgba(134,147,161,0.18)"; ctx.beginPath();
+    B.forEach((b,i) => { const x = X(C.x[i]); i ? ctx.lineTo(x, Y(b.high)) : ctx.moveTo(x, Y(b.high)); });
+    for (let i = n-1; i >= 0; i--) ctx.lineTo(X(C.x[i]), Y(B[i].low)); ctx.fill();
+    ctx.strokeStyle = COL.price; ctx.lineWidth = 1.2; ctx.beginPath();
+    B.forEach((b,i) => { const x = X(C.x[i]), y = Y(b.close); i ? ctx.lineTo(x,y) : ctx.moveTo(x,y); }); ctx.stroke();
+  }
+  // channel lines (straight on the log axis)
+  for (const k of [0,25,50,75,100]) {
+    ctx.strokeStyle = COL.lines[k]; ctx.lineWidth = k === 50 ? 2 : 1.4; ctx.setLineDash(k === 25 || k === 75 ? [6,4] : []);
+    ctx.beginPath(); ctx.moveTo(X(x0), Y(C.level(k,0))); ctx.lineTo(X(x1), Y(C.level(k,n-1))); ctx.stroke(); }
+  ctx.setLineDash([]);
+  // touch points
+  dot(ctx, X(C.x[C.hiI]), Y(B[C.hiI].high), COL.lines[100]); dot(ctx, X(C.x[C.loI]), Y(B[C.loI].low), COL.lines[0]);
+  ctx.restore();
+  // right-hand labels: "100%  82.10", de-overlapped
+  const labs = [0,25,50,75,100].map(k => ({ k, v:C.level(k,n-1), y:Y(C.level(k,n-1)) })).sort((a,b) => a.y - b.y);
+  for (let i = 1; i < labs.length; i++) if (labs[i].y - labs[i-1].y < 13) labs[i].y = labs[i-1].y + 13;
+  ctx.font = "bold 10.5px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  for (const l of labs) { ctx.fillStyle = COL.lines[l.k]; ctx.fillText(`${l.k}%`, W-PAD.r+5, l.y); ctx.font = "10.5px sans-serif"; ctx.fillText(fmt(l.v), W-PAD.r+38, l.y); ctx.font = "bold 10.5px sans-serif"; }
+  // last price tag
+  const lc = B[n-1].close, ly = Y(lc); ctx.fillStyle = "#d7dde4"; ctx.fillRect(W-PAD.r, ly-7, 3, 14);
+  // hover
+  let i = n - 1;
+  if (p.hover && p.hover.x >= PAD.l && p.hover.x <= W-PAD.r) {
+    const xd = x0 + (p.hover.x - PAD.l) / pw * (x1 - x0); let best = 0, bd = Infinity;
+    for (let j = 0; j < n; j++) { const d = Math.abs(C.x[j]-xd); if (d < bd) { bd = d; best = j; } } i = best;
+    const x = X(C.x[i]); ctx.strokeStyle = "#55606c"; ctx.setLineDash([3,3]); ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, H-PAD.b); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(PAD.l, p.hover.y); ctx.lineTo(W-PAD.r, p.hover.y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const b = B[i];
+  p.tip.innerHTML = `${b.time} &nbsp;C <b>${fmt(b.close)}</b> &nbsp;H ${fmt(b.high)} L ${fmt(b.low)} &nbsp;Position <b>${C.pos(i).toFixed(0)}%</b> &nbsp;<span style="color:#f5b400">50% ${fmt(C.level(50,i))}</span>`;
+}
+function dot(ctx,x,y,c){ ctx.fillStyle=c; ctx.beginPath(); ctx.arc(x,y,3.2,0,7); ctx.fill(); }
+function logTicks(lo, hi, px) {
+  const cands = []; const e0 = Math.floor(Math.log10(lo)) - 1, e1 = Math.ceil(Math.log10(hi));
+  for (let e = e0; e <= e1; e++) for (const m of [1,1.5,2,2.5,3,4,5,6,7,8,9]) { const v = m*Math.pow(10,e); if (v >= lo && v <= hi) cands.push(v); }
+  // add finer steps when the range is narrow
+  const span = hi - lo, st = niceStep(span/6); for (let v = Math.ceil(lo/st)*st; v <= hi; v += st) cands.push(+v.toFixed(6));
+  const uniq = [...new Set(cands)].sort((a,b) => a-b), out = [], minGap = 26 / px * Math.log10(hi/lo);
+  for (const v of uniq) if (!out.length || Math.log10(v) - Math.log10(out[out.length-1]) >= minGap) out.push(v);
+  return out;
+}
+function niceStep(r){ const p = Math.pow(10, Math.floor(Math.log10(r))), f = r/p; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p; }
+function fmt(v){ return v >= 100 ? v.toFixed(1) : v.toFixed(2); }
+function mon(t){ return ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+t.slice(5,7)-1]; }
+function pctS(v){ return (v >= 0 ? "+" : "") + (v*100).toFixed(1) + "%"; }
+
+// ───────── page ─────────
+function render() {
+  const all = DATA[cur];
+  for (const p of panels) {
+    const s = all ? slice(all, p.months) : { bars:[] };
+    p.bars = s.bars; p.ch = s.bars.length >= 10 ? channel(s.bars) : null;
+    const h = p.card.querySelector("h2 .meta"), st = p.card.querySelector(".stats");
+    if (!p.ch) { h.textContent = ""; st.innerHTML = '<span class="note">No data yet.</span>'; drawPanel(p); continue; }
+    const B = p.bars, n = B.length, C = p.ch, yrs = (C.x[n-1] - C.x[0]) / YR;
+    h.innerHTML = `${B[0].time} → ${B[n-1].time}` + (s.short ? ` <span class="note">· only ${yrs.toFixed(1)} yrs of data so far</span>` : "");
+    st.innerHTML = `<span>Trend <b style="color:${C.slopeYr >= 0 ? "#26a69a" : "#ef5350"}">${pctS(C.slopeYr)}/yr</b></span><span>R² <b>${C.r2.toFixed(2)}</b></span>` +
+      `<span>Position <b>${C.pos(n-1).toFixed(0)}%</b></span><span>Close <b>${fmt(B[n-1].close)}</b></span>` +
+      `<span>To 50%: <b>${pctS(C.level(50,n-1)/B[n-1].close - 1)}</b></span><span>To 0%: <b>${pctS(C.level(0,n-1)/B[n-1].close - 1)}</b></span><span>To 100%: <b>${pctS(C.level(100,n-1)/B[n-1].close - 1)}</b></span>`;
+    drawPanel(p);
+  }
+  renderOverview();
+}
+function renderOverview() {
+  const avail = BANKS.filter(([c]) => DATA[c]);
+  let h = `<tr><th>Position in channel (latest close)</th>${PERIODS.map(([l]) => `<th>${l}</th>`).join("")}<th>Close</th></tr>`;
+  for (const [c, nm] of avail) {
+    const all = DATA[c]; h += `<tr class="${c === cur ? "sel" : ""}"><td class="click" data-c="${c}">${nm} (${c})</td>`;
+    for (const [, m] of PERIODS) { const s = slice(all, m); if (s.bars.length < 10) { h += "<td>–</td>"; continue; }
+      const ch = channel(s.bars), v = ch.pos(s.bars.length-1); const col = v < 25 ? "#26a69a" : v > 75 ? "#ef5350" : "#d7dde4";
+      h += `<td style="color:${col}">${v.toFixed(0)}%${s.short ? "*" : ""} <span class="meta">${pctS(ch.slopeYr)}/yr</span></td>`; }
+    h += `<td>${fmt(all[all.length-1].close)}</td></tr>`;
+  }
+  h += `<tr><td colspan="${PERIODS.length+2}" class="meta" style="text-align:left">Green = lower quarter of the channel (near the 0%–25% lines), red = upper quarter. * = less history than the period so far.</td></tr>`;
+  $("ov").innerHTML = h;
+  $("ov").querySelectorAll("td.click").forEach(td => td.onclick = () => select(td.dataset.c));
+}
+function select(c) { cur = c; try { localStorage.setItem("chanBank", c); } catch(e) {}
+  [...$("banks").children].forEach(b => b.classList.toggle("on", b.dataset.c === c)); render(); }
+
+async function init() {
+  for (const [l, m] of PERIODS) makePanel(l === "6M" ? "6 months" : l.replace("Y"," years"), m);
+  await Promise.all(BANKS.map(async ([c]) => { try { const r = await fetch(`data/${c}.json`, { cache:"no-cache" }); if (r.ok) DATA[c] = await r.json(); } catch(e) {} }));
+  for (const [c, nm] of BANKS) if (DATA[c]) { const b = document.createElement("button"); b.textContent = nm; b.dataset.c = c; b.onclick = () => select(c); $("banks").appendChild(b); }
+  try { const m = await (await fetch("data/meta.json", { cache:"no-cache" })).json(); $("updated").textContent = "Prices updated " + m.updated_utc + " UTC"; } catch(e) {}
+  const want = (new URLSearchParams(location.search).get("s") || localStorage.getItem("chanBank") || "D05").toUpperCase();
+  select(DATA[want] ? want : (Object.keys(DATA)[0] || "D05"));
+}
+let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => panels.forEach(drawPanel), 100); });
+init();
+</script>
+</body>
+</html>

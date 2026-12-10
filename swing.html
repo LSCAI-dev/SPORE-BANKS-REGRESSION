@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SG Banks Regression Channel</title>
+<style>
+  :root { --bg:#0f1419; --panel:#161c23; --line:#26303b; --text:#d7dde4; --muted:#8693a1; --up:#26a69a; --down:#ef5350; --accent:#f5a623; }
+  * { box-sizing: border-box; }
+  body { margin:0; display:flex; flex-direction:column; height:100vh; background:var(--bg); color:var(--text); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 8px 0 0; font-weight:600; }
+  label { color:var(--muted); font-size:12px; display:flex; align-items:center; gap:6px; }
+  select, input[type=number] { background:#0b0f14; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:3px 6px; font-size:13px; }
+  input[type=number] { width:64px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+  .seg button { background:#0b0f14; color:var(--muted); border:0; padding:4px 10px; cursor:pointer; font-size:13px; }
+  .seg button.on { background:var(--accent); color:#111; font-weight:600; }
+  details { padding:0 14px; background:var(--panel); border-bottom:1px solid var(--line); }
+  details summary { cursor:pointer; color:var(--muted); padding:6px 0; font-size:12px; }
+  details .row { display:flex; flex-wrap:wrap; gap:10px 18px; padding:4px 0 10px; }
+  main { display:grid; grid-template-columns: 1fr 300px; gap:0; flex:1; min-height:420px; }
+  #chartWrap { position:relative; border-right:1px solid var(--line); }
+  canvas { display:block; width:100%; height:100%; cursor:crosshair; }
+  #tip { position:absolute; top:8px; left:10px; font-size:12px; color:var(--text); pointer-events:none; background:rgba(15,20,25,.8); padding:4px 8px; border-radius:4px; white-space:nowrap; }
+  #msg { position:absolute; inset:0; display:none; align-items:center; justify-content:center; text-align:center; padding:30px; color:var(--muted); }
+  aside { overflow:auto; padding:12px 14px; background:var(--panel); }
+  aside h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:14px 0 6px; }
+  aside h2:first-child { margin-top:0; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  td { padding:3px 0; border-bottom:1px solid var(--line); }
+  td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .ok { color:var(--up); } .bad { color:var(--down); } .muted { color:var(--muted); }
+  #trades td { font-size:11.5px; }
+  .legend span { display:inline-flex; align-items:center; gap:4px; margin-right:10px; font-size:11.5px; color:var(--muted); }
+  .sw { width:14px; height:3px; display:inline-block; }
+  footer { font-size:11px; color:var(--muted); margin-top:14px; }
+  @media (max-width: 860px) { main { grid-template-columns:1fr; } body { height:auto; } #chartWrap { height:70vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SG Banks · Swing Channel</h1>
+  <a href="index.html" style="color:var(--accent);text-decoration:none;font-size:12px">← Log regression channels</a>
+  <label>Stock <select id="sym">
+    <option value="D05">DBS (D05)</option><option value="O39">OCBC (O39)</option>
+    <option value="U11">UOB (U11)</option><option value="S68">SGX (S68)</option>
+    <option value="CSV">Upload CSV…</option>
+  </select></label>
+  <input type="file" id="csv" accept=".csv" style="display:none">
+  <span class="seg" id="tf"><button data-tf="D" class="on">Daily</button><button data-tf="W">Weekly</button></span>
+  <label>Length <input type="number" id="len" min="20" max="400"></label>
+  <label>Inner σ <input type="number" id="m1" step="0.1" value="1"></label>
+  <label>Outer σ <input type="number" id="m2" step="0.1" value="2"></label>
+  <span class="legend">
+    <span><i class="sw" style="background:#26a69a"></i>Midline</span>
+    <span><i class="sw" style="background:#9aa5b1"></i>±1σ</span>
+    <span><i class="sw" style="background:#5c6773"></i>±2σ</span>
+    <span><i class="sw" style="background:#f5a623"></i>Current channel</span>
+  </span>
+</header>
+<details>
+  <summary>Signal &amp; filter settings</summary>
+  <div class="row">
+    <label>Min slope %/yr <input type="number" id="minSlope" step="0.5" value="5"></label>
+    <label>Min Pearson R <input type="number" id="minR" step="0.05" min="0" max="1" value="0.5"></label>
+    <label><input type="checkbox" id="useHTF" checked> Weekly trend filter (daily)</label>
+    <label>Weekly length <input type="number" id="htfLen" value="52"></label>
+    <label>Weekly rule <select id="htfMode"><option>Slope up</option><option>Slope up + price above weekly line</option></select></label>
+    <label>Entry <select id="entryMode"><option>Reclaim</option><option>Touch</option></select></label>
+    <label>Target <select id="target"><option>Upper inner band</option><option>Midline</option></select></label>
+    <label><input type="checkbox" id="exitFlip" checked> Exit when slope turns down</label>
+    <label>Commission %/side <input type="number" id="comm" step="0.01" value="0.12"></label>
+  </div>
+</details>
+<main>
+  <div id="chartWrap"><canvas id="cv"></canvas><div id="tip"></div><div id="msg"></div></div>
+  <aside>
+    <h2>Now</h2>
+    <table id="status"></table>
+    <h2>Backtest (this stock, this timeframe)</h2>
+    <table id="stats"></table>
+    <h2>Trades</h2>
+    <table id="trades"></table>
+    <footer>
+      Long only. Signals use closed bars and fill at the next bar's open. Weekly filter uses the last completed week.
+      Scroll to zoom, drag to pan, double-click to reset. <span id="updated"></span><br>Not financial advice.
+    </footer>
+  </aside>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const C = { bg:"#0f1419", grid:"#1c242d", text:"#8693a1", up:"#26a69a", down:"#ef5350", mid:"#26a69a", midDown:"#ef5350",
+            inner:"#9aa5b1", outer:"#5c6773", zone:"rgba(38,166,154,0.10)", chan:"#f5a623", htfDown:"rgba(239,83,80,0.07)",
+            buy:"#2ecc71", tp:"#4aa3ff", exit:"#ff5c5c", cross:"#55606c" };
+let raw = [], bars = [], R = null, tf = "D";
+const view = { start:0, end:0 };
+
+// ───────── data ─────────
+async function loadSymbol(code) {
+  showMsg("Loading " + code + "…");
+  try {
+    const r = await fetch("data/" + code + ".json", { cache:"no-cache" });
+    if (!r.ok) throw new Error(r.status);
+    raw = await r.json();
+    if (!raw.length) throw new Error("empty");
+    showMsg("");
+    rebuild(true);
+  } catch (e) {
+    raw = []; bars = []; R = null; draw(); renderPanel();
+    showMsg("No price data for " + code + " yet.<br><br>On GitHub, open <b>Actions → Update price data → Run workflow</b> to download it, " +
+            "then reload this page.<br>Or choose <b>Upload CSV…</b> to load a Yahoo-style CSV (Date,Open,High,Low,Close).");
+  }
+}
+function parseCSV(text) {
+  const lines = text.trim().split(/\r?\n/); const h = lines.shift().split(",").map(s => s.trim().toLowerCase());
+  const ix = k => h.findIndex(x => x === k || x.startsWith(k));
+  const [d,o,hi,l,c] = ["date","open","high","low","close"].map(ix);
+  const out = [];
+  for (const ln of lines) {
+    const f = ln.split(","); const v = [o,hi,l,c].map(i => parseFloat(f[i]));
+    if (v.some(isNaN)) continue;
+    let t = f[d].trim(); if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(t)) { const [a,b,y] = t.split("/"); t = `${y}-${a.padStart(2,"0")}-${b.padStart(2,"0")}`; }
+    out.push({ time:t.slice(0,10), open:v[0], high:v[1], low:v[2], close:v[3] });
+  }
+  return out.sort((a,b) => a.time < b.time ? -1 : 1);
+}
+function weekKey(t) { // Monday of the week, YYYY-MM-DD
+  const d = new Date(t + "T00:00:00Z"); const dow = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - dow);
+  return d.toISOString().slice(0,10);
+}
+function toWeekly(b) {
+  const out = []; let cur = null;
+  for (const x of b) {
+    const k = weekKey(x.time);
+    if (!cur || cur.key !== k) { cur = { key:k, time:x.time, open:x.open, high:x.high, low:x.low, close:x.close }; out.push(cur); }
+    else { cur.high = Math.max(cur.high, x.high); cur.low = Math.min(cur.low, x.low); cur.close = x.close; cur.last = x.time; }
+  }
+  return out;
+}
+
+// ───────── maths ─────────
+function regression(y, L) { // rolling linear regression; returns arrays mid (value at current bar), slope, dev, r
+  const n = y.length, mid = new Array(n).fill(NaN), slope = mid.slice(), dev = mid.slice(), r = mid.slice();
+  const sx = L*(L-1)/2, sxx = (L-1)*L*(2*L-1)/6;
+  for (let i = L-1; i < n; i++) {
+    let sy = 0, sxy = 0, syy = 0;
+    for (let k = 0; k < L; k++) { const v = y[i-L+1+k]; sy += v; sxy += k*v; syy += v*v; }
+    const b = (L*sxy - sx*sy) / (L*sxx - sx*sx), a = (sy - b*sx) / L;
+    let ss = 0; for (let k = 0; k < L; k++) { const e = y[i-L+1+k] - (a + b*k); ss += e*e; }
+    mid[i] = a + b*(L-1); slope[i] = b; dev[i] = Math.sqrt(ss / L);
+    const vx = L*sxx - sx*sx, vy = L*syy - sy*sy; r[i] = vy > 0 ? (L*sxy - sx*sy) / Math.sqrt(vx*vy) : 0;
+  }
+  return { mid, slope, dev, r };
+}
+function P() {
+  const num = id => parseFloat($(id).value);
+  return { L: Math.max(20, Math.min(400, parseInt($("len").value) || (tf === "W" ? 52 : 100))), m1:num("m1"), m2:num("m2"),
+    minSlope:num("minSlope"), minR:num("minR"), useHTF:$("useHTF").checked, htfLen:parseInt($("htfLen").value)||52,
+    htfMode:$("htfMode").value, entry:$("entryMode").value, target:$("target").value, exitFlip:$("exitFlip").checked, comm:num("comm")/100 };
+}
+function compute() {
+  const p = P(), n = bars.length, c = bars.map(b => b.close);
+  const g = regression(c, p.L), perYr = tf === "W" ? 52 : 252;
+  const u1=[],l1=[],u2=[],l2=[],ann=[],htfUp=[],setup=[];
+  // weekly filter (daily only): last completed week's regression
+  let wk = null, wMap = null;
+  if (tf === "D") {
+    const w = toWeekly(raw), wg = regression(w.map(x => x.close), p.htfLen);
+    wMap = new Map(w.map((x,i) => [x.key, i])); wk = { w, wg };
+  }
+  for (let i = 0; i < n; i++) {
+    const m = g.mid[i], d = g.dev[i];
+    u1[i]=m+p.m1*d; l1[i]=m-p.m1*d; u2[i]=m+p.m2*d; l2[i]=m-p.m2*d;
+    ann[i] = g.slope[i] / m * 100 * perYr;
+    if (wk) {
+      const j = wMap.get(weekKey(bars[i].time)) - 1;
+      const ws = j >= 0 ? wk.wg.slope[j] : NaN, wm = j >= 0 ? wk.wg.mid[j] : NaN;
+      htfUp[i] = p.htfMode === "Slope up" ? ws > 0 : (ws > 0 && c[i] > wm);
+    } else htfUp[i] = true;
+    const htfOK = !p.useHTF || tf === "W" || htfUp[i];
+    setup[i] = g.slope[i] > 0 && ann[i] >= p.minSlope && g.r[i] >= p.minR && htfOK;
+  }
+  // signals + backtest
+  const sig = new Array(n).fill(null), trades = []; let inPos = false;
+  let cash = 1, sh = 0, pend = null, open = null, peak = 1, maxDD = 0; const eq = new Array(n).fill(NaN);
+  const first = p.L;
+  for (let i = 0; i < n; i++) {
+    // fill pending order at this bar's open
+    if (pend && i > 0) {
+      const px = bars[i].open;
+      if (pend === "buy") { sh = cash * (1 - p.comm) / px; cash = 0; open = { inT:bars[i].time, inPx:px }; }
+      else if (sh > 0) { cash = sh * px * (1 - p.comm); sh = 0; open.outT = bars[i].time; open.outPx = px; open.why = pend; open.ret = cash / open.cashIn - 1; trades.push(open); open = null; }
+      pend = null;
+    }
+    if (open && open.cashIn === undefined) open.cashIn = sh * open.inPx / (1 - p.comm);
+    if (i >= first && !isNaN(g.mid[i])) {
+      const cl = c[i];
+      let ex = null;
+      if (inPos && cl >= (p.target === "Midline" ? g.mid[i] : u1[i])) ex = "TP";
+      else if (inPos && (cl < l2[i] || (p.exitFlip && g.slope[i] < 0))) ex = "EXIT";
+      if (ex) { inPos = false; sig[i] = ex; pend = ex; }
+      else if (!inPos && setup[i]) {
+        const trig = p.entry === "Reclaim" ? (c[i-1] <= l1[i-1] && cl > l1[i]) : (bars[i].low <= l1[i] && cl > l1[i]);
+        if (trig) { inPos = true; sig[i] = "BUY"; pend = "buy"; }
+      }
+    }
+    if (i >= first) { const e = cash + sh * c[i]; eq[i] = e; peak = Math.max(peak, e); maxDD = Math.max(maxDD, 1 - e/peak); }
+  }
+  const lastEq = cash + sh * c[n-1];
+  const bh = n > first ? c[n-1] / c[first] - 1 : NaN;
+  const years = n > first ? (Date.parse(bars[n-1].time) - Date.parse(bars[first].time)) / 3.156e10 : 0;
+  R = { ...g, u1,l1,u2,l2, ann, htfUp, setup, sig, trades, open, inPos, eq, maxDD, ret:lastEq-1, bh, years, p };
+}
+
+// ───────── chart ─────────
+const cv = $("cv"), ctx = cv.getContext("2d");
+let W = 0, H = 0, dpr = 1;
+const PAD = { l:8, r:62, t:10, b:24 };
+function resize() {
+  const r = cv.getBoundingClientRect(); dpr = window.devicePixelRatio || 1;
+  W = r.width; H = r.height; cv.width = W*dpr; cv.height = H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0); draw();
+}
+function resetView() { const n = bars.length; const show = tf === "W" ? 160 : 260; view.end = n + 3; view.start = Math.max(0, n - show); }
+function xOf(i) { return PAD.l + (i - view.start + 0.5) * (W - PAD.l - PAD.r) / (view.end - view.start); }
+function iOf(x) { return Math.floor(view.start + (x - PAD.l) * (view.end - view.start) / (W - PAD.l - PAD.r)); }
+let yMin = 0, yMax = 1;
+function yOf(v) { return PAD.t + (yMax - v) / (yMax - yMin) * (H - PAD.t - PAD.b); }
+function draw() {
+  ctx.fillStyle = C.bg; ctx.fillRect(0,0,W,H);
+  if (!bars.length || !R) return;
+  const n = bars.length, i0 = Math.max(0, Math.floor(view.start)), i1 = Math.min(n-1, Math.ceil(view.end));
+  yMin = Infinity; yMax = -Infinity;
+  for (let i = i0; i <= i1; i++) {
+    yMin = Math.min(yMin, bars[i].low, isNaN(R.l2[i]) ? Infinity : R.l2[i]);
+    yMax = Math.max(yMax, bars[i].high, isNaN(R.u2[i]) ? -Infinity : R.u2[i]);
+  }
+  const cl = R.p.L, last = n - 1;
+  if (!isNaN(R.mid[last]) && last - cl + 1 <= i1) for (const m of [R.p.m2, -R.p.m2]) {
+    const v0 = R.mid[last] - R.slope[last]*(cl-1) + m*R.dev[last]; yMin = Math.min(yMin, v0); yMax = Math.max(yMax, v0);
+  }
+  const padY = (yMax - yMin) * 0.06; yMin -= padY; yMax += padY;
+  const bw = (W - PAD.l - PAD.r) / (view.end - view.start);
+
+  // weekly-trend-down shading
+  if (tf === "D" && R.p.useHTF) { ctx.fillStyle = C.htfDown;
+    for (let i = i0; i <= i1; i++) if (!R.htfUp[i]) ctx.fillRect(xOf(i) - bw/2, PAD.t, bw + 0.5, H - PAD.t - PAD.b); }
+  // grid + price axis
+  const step = niceStep((yMax - yMin) / 8);
+  ctx.font = "11px sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  for (let v = Math.ceil(yMin/step)*step; v <= yMax; v += step) {
+    const y = yOf(v); ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(W-PAD.r, y); ctx.stroke();
+    ctx.fillStyle = C.text; ctx.fillText(v.toFixed(step < 0.1 ? 3 : 2), W - PAD.r + 6, y);
+  }
+  // date axis
+  ctx.textAlign = "center"; ctx.textBaseline = "top"; let lastLbl = -1e9, prevM = "";
+  for (let i = i0; i <= i1; i++) { const t = bars[i].time, m = t.slice(0,7);
+    if (m !== prevM && prevM) { const x = xOf(i); if (x - lastLbl > 70) {
+      ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, H-PAD.b); ctx.stroke();
+      ctx.fillStyle = C.text; ctx.fillText(t.slice(5,7) === "01" ? t.slice(0,4) : monthName(t), x, H - PAD.b + 6); lastLbl = x; } }
+    prevM = m; }
+
+  ctx.save(); ctx.beginPath(); ctx.rect(PAD.l, PAD.t, W - PAD.l - PAD.r, H - PAD.t - PAD.b); ctx.clip();
+  // buy zone fill
+  ctx.fillStyle = C.zone; ctx.beginPath(); let started = false;
+  for (let i = i0; i <= i1; i++) if (!isNaN(R.l1[i])) { const x = xOf(i), y = yOf(R.l1[i]); started ? ctx.lineTo(x,y) : ctx.moveTo(x,y); started = true; }
+  for (let i = i1; i >= i0; i--) if (!isNaN(R.l2[i])) ctx.lineTo(xOf(i), yOf(R.l2[i]));
+  if (started) ctx.fill();
+  // bands
+  line(R.u2, C.outer, 1, [3,3], i0, i1); line(R.l2, C.outer, 1, [3,3], i0, i1);
+  line(R.u1, C.inner, 1, [], i0, i1); line(R.l1, C.inner, 1, [], i0, i1);
+  // midline coloured by slope
+  ctx.lineWidth = 2; ctx.setLineDash([]);
+  for (let i = Math.max(i0,1); i <= i1; i++) if (!isNaN(R.mid[i-1]) && !isNaN(R.mid[i])) {
+    ctx.strokeStyle = R.slope[i] > 0 ? C.mid : C.midDown; ctx.beginPath(); ctx.moveTo(xOf(i-1), yOf(R.mid[i-1])); ctx.lineTo(xOf(i), yOf(R.mid[i])); ctx.stroke(); }
+  // candles
+  for (let i = i0; i <= i1; i++) { const b = bars[i], x = xOf(i), up = b.close >= b.open;
+    ctx.strokeStyle = ctx.fillStyle = up ? C.up : C.down; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(Math.round(x)+.5, yOf(b.high)); ctx.lineTo(Math.round(x)+.5, yOf(b.low)); ctx.stroke();
+    const w = Math.max(1, bw * 0.65), yo = yOf(b.open), yc = yOf(b.close);
+    ctx.fillRect(x - w/2, Math.min(yo,yc), w, Math.max(1, Math.abs(yc-yo))); }
+  // current channel (straight lines over the last L bars)
+  if (!isNaN(R.mid[last])) {
+    const xa = xOf(last - cl + 1), xb = xOf(last), base = R.mid[last] - R.slope[last]*(cl-1);
+    for (const [m, dash, a] of [[0,[],1],[R.p.m1,[],0.9],[-R.p.m1,[],0.9],[R.p.m2,[6,4],0.55],[-R.p.m2,[6,4],0.55]]) {
+      ctx.globalAlpha = a; ctx.strokeStyle = C.chan; ctx.lineWidth = m === 0 ? 2 : 1.2; ctx.setLineDash(dash);
+      ctx.beginPath(); ctx.moveTo(xa, yOf(base + m*R.dev[last])); ctx.lineTo(xb, yOf(R.mid[last] + m*R.dev[last])); ctx.stroke(); }
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+  }
+  // markers
+  const s = Math.max(4, Math.min(8, bw*0.5));
+  for (let i = i0; i <= i1; i++) { const k = R.sig[i]; if (!k) continue; const x = xOf(i);
+    if (k === "BUY") { const y = yOf(bars[i].low) + 6; tri(x, y, s, C.buy); label("BUY", x, y + s*1.6 + 2, C.buy, "top"); }
+    else { const y = yOf(bars[i].high) - 6; if (k === "TP") dia(x, y - s, s, C.tp); else xx(x, y - s, s, C.exit);
+      label(k, x, y - s*2.2 - 2, k === "TP" ? C.tp : C.exit, "bottom"); } }
+  ctx.restore();
+  // crosshair
+  if (hover != null && hover >= i0 && hover <= i1) { const x = xOf(hover); ctx.strokeStyle = C.cross; ctx.setLineDash([3,3]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, H-PAD.b); ctx.stroke(); if (hoverY != null) { ctx.beginPath(); ctx.moveTo(PAD.l, hoverY); ctx.lineTo(W-PAD.r, hoverY); ctx.stroke(); } ctx.setLineDash([]); }
+}
+function line(arr, col, w, dash, i0, i1) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.setLineDash(dash); ctx.beginPath(); let pen = false;
+  for (let i = i0; i <= i1; i++) { if (isNaN(arr[i])) { pen = false; continue; } const x = xOf(i), y = yOf(arr[i]); pen ? ctx.lineTo(x,y) : ctx.moveTo(x,y); pen = true; }
+  ctx.stroke(); ctx.setLineDash([]); }
+function tri(x,y,s,c){ ctx.fillStyle=c; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-s,y+s*1.6); ctx.lineTo(x+s,y+s*1.6); ctx.fill(); }
+function dia(x,y,s,c){ ctx.fillStyle=c; ctx.beginPath(); ctx.moveTo(x,y-s); ctx.lineTo(x+s,y); ctx.lineTo(x,y+s); ctx.lineTo(x-s,y); ctx.fill(); }
+function xx(x,y,s,c){ ctx.strokeStyle=c; ctx.lineWidth=2.5; ctx.beginPath(); ctx.moveTo(x-s,y-s); ctx.lineTo(x+s,y+s); ctx.moveTo(x+s,y-s); ctx.lineTo(x-s,y+s); ctx.stroke(); }
+function label(t,x,y,c,base){ ctx.font="bold 10px sans-serif"; ctx.textAlign="center"; ctx.textBaseline=base; ctx.fillStyle=c; ctx.fillText(t,x,y); }
+function niceStep(r){ const p = Math.pow(10, Math.floor(Math.log10(r))), f = r/p; return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p; }
+function monthName(t){ return ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+t.slice(5,7)-1]; }
+
+// ───────── interaction ─────────
+let hover = null, hoverY = null, drag = null;
+cv.addEventListener("wheel", e => { e.preventDefault(); if (!bars.length) return;
+  const r = cv.getBoundingClientRect(), f = e.deltaY > 0 ? 1.15 : 1/1.15, anchor = view.start + (e.clientX - r.left - PAD.l) / (W - PAD.l - PAD.r) * (view.end - view.start);
+  let span = Math.max(20, Math.min(bars.length + 40, (view.end - view.start) * f));
+  view.start = anchor - (anchor - view.start) * span / (view.end - view.start); view.end = view.start + span; clampView(); draw(); }, { passive:false });
+cv.addEventListener("mousedown", e => { drag = { x:e.clientX, s:view.start, e:view.end }; });
+window.addEventListener("mouseup", () => drag = null);
+cv.addEventListener("mousemove", e => { const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  if (drag) { const d = (e.clientX - drag.x) / (W - PAD.l - PAD.r) * (drag.e - drag.s); view.start = drag.s - d; view.end = drag.e - d; clampView(); }
+  hover = iOf(x); hoverY = e.clientY - r.top; tip(); draw(); });
+cv.addEventListener("mouseleave", () => { hover = null; hoverY = null; tip(); draw(); });
+cv.addEventListener("dblclick", () => { resetView(); draw(); });
+function clampView(){ const span = view.end - view.start; if (view.start < -5) { view.start = -5; view.end = view.start + span; } if (view.end > bars.length + 30) { view.end = bars.length + 30; view.start = view.end - span; } }
+function tip() { const i = hover != null && bars[hover] ? hover : bars.length - 1; if (!R || !bars[i]) { $("tip").innerHTML = ""; return; }
+  const b = bars[i], f = v => isNaN(v) ? "–" : v.toFixed(3);
+  $("tip").innerHTML = `<b>${$("sym").selectedOptions[0].text}</b> ${tf === "W" ? "W" : "D"} &nbsp;${b.time} &nbsp;O ${f(b.open)} H ${f(b.high)} L ${f(b.low)} C ${f(b.close)}` +
+    `<br><span style="color:${C.mid}">Mid ${f(R.mid[i])}</span> &nbsp;±1σ ${f(R.l1[i])} / ${f(R.u1[i])} &nbsp;±2σ ${f(R.l2[i])} / ${f(R.u2[i])}` +
+    ` &nbsp;Slope ${isNaN(R.ann[i]) ? "–" : R.ann[i].toFixed(1) + "%/yr"} &nbsp;R ${isNaN(R.r[i]) ? "–" : R.r[i].toFixed(2)}`; }
+
+// ───────── panel ─────────
+function renderPanel() {
+  if (!R || !bars.length) { $("status").innerHTML = $("stats").innerHTML = $("trades").innerHTML = ""; return; }
+  const i = bars.length - 1, p = R.p, pct = v => isNaN(v) ? "–" : (v*100).toFixed(1) + "%";
+  const cls = b => b ? "ok" : "bad";
+  const rows = [
+    ["Last close", bars[i].close.toFixed(3) + ` <span class="muted">${bars[i].time}</span>`],
+    ["Channel length", p.L + (tf === "W" ? " weeks" : " days")],
+    ["Slope", `<span class="${cls(R.ann[i] >= p.minSlope)}">${R.ann[i].toFixed(1)}%/yr</span>`],
+    ["Pearson R", `<span class="${cls(R.r[i] >= p.minR)}">${R.r[i].toFixed(2)}</span>`],
+    ["Weekly trend", tf === "D" ? `<span class="${cls(R.htfUp[i])}">${R.htfUp[i] ? "UP" : "DOWN"}</span>` : '<span class="muted">n/a</span>'],
+    ["Position vs channel", ((bars[i].close - R.mid[i]) / R.dev[i]).toFixed(2) + " σ"],
+    ["Buy zone (−1σ to −2σ)", R.l2[i].toFixed(3) + " – " + R.l1[i].toFixed(3)],
+    ["Setup", `<span class="${R.setup[i] ? "ok" : "muted"}">${R.setup[i] ? "ACTIVE" : "OFF"}</span>`],
+    ["Signal position", R.inPos ? '<span class="ok">LONG</span>' : '<span class="muted">flat</span>'],
+  ];
+  $("status").innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  const T = R.trades, wins = T.filter(t => t.ret > 0), avg = T.length ? T.reduce((a,t) => a + t.ret, 0) / T.length : NaN;
+  const gw = wins.reduce((a,t) => a + t.ret, 0), gl = -T.filter(t => t.ret <= 0).reduce((a,t) => a + t.ret, 0);
+  const cagr = R.years > 0 ? Math.pow(1 + R.ret, 1/R.years) - 1 : NaN;
+  const st = [
+    ["Period", `${bars[p.L]?.time ?? "–"} → ${bars[i].time}`],
+    ["Closed trades", T.length],
+    ["Win rate", T.length ? pct(wins.length / T.length) : "–"],
+    ["Avg trade", pct(avg)],
+    ["Profit factor", gl > 0 ? (gw/gl).toFixed(2) : (gw > 0 ? "∞" : "–")],
+    ["Strategy return", `<span class="${cls(R.ret >= 0)}">${pct(R.ret)}</span>`],
+    ["Strategy CAGR", pct(cagr)],
+    ["Max drawdown", `<span class="bad">${pct(R.maxDD)}</span>`],
+    ["Buy & hold return", pct(R.bh)],
+  ];
+  $("stats").innerHTML = st.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  const tr = T.slice().reverse().map(t => `<tr><td>${t.inT} → ${t.outT} <span class="muted">${t.why}</span></td><td class="${cls(t.ret > 0)}">${pct(t.ret)}</td></tr>`);
+  if (R.open) tr.unshift(`<tr><td>${R.open.inT} → open</td><td class="muted">@ ${R.open.inPx.toFixed(3)}</td></tr>`);
+  $("trades").innerHTML = tr.join("") || '<tr><td class="muted">No trades</td><td></td></tr>';
+}
+
+// ───────── wiring ─────────
+function rebuild(reset) {
+  bars = tf === "W" ? toWeekly(raw) : raw;
+  if (!bars.length) return;
+  compute(); if (reset) resetView(); draw(); renderPanel(); tip();
+}
+function showMsg(h) { $("msg").innerHTML = h ? "<div>" + h + "</div>" : ""; $("msg").style.display = h ? "flex" : "none"; }
+function setLenDefault() { $("len").value = tf === "W" ? 52 : 100; }
+$("tf").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; tf = b.dataset.tf;
+  [...$("tf").children].forEach(x => x.classList.toggle("on", x === b)); setLenDefault(); rebuild(true); });
+$("sym").addEventListener("change", () => { const v = $("sym").value; if (v === "CSV") $("csv").click(); else loadSymbol(v); });
+$("csv").addEventListener("change", async () => { const f = $("csv").files[0]; if (!f) return; raw = parseCSV(await f.text());
+  const o = $("sym").querySelector('option[value="CSV"]'); o.textContent = f.name; showMsg(raw.length ? "" : "Could not read that CSV."); rebuild(true); });
+document.querySelectorAll("header input, details input, details select").forEach(el => el.addEventListener("change", () => rebuild(false)));
+window.addEventListener("resize", resize);
+fetch("data/meta.json", { cache:"no-cache" }).then(r => r.ok ? r.json() : null).then(m => { if (m) $("updated").textContent = "Data updated " + m.updated_utc + " UTC."; }).catch(() => {});
+const qs = new URLSearchParams(location.search); if (qs.get("s")) $("sym").value = qs.get("s").toUpperCase(); if (qs.get("tf") === "W") $("tf").children[1].click();
+setLenDefault(); resize(); loadSymbol($("sym").value);
+</script>
+</body>
+</html>
