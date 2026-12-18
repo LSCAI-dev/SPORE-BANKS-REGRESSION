@@ -63,6 +63,7 @@
     <span><i style="border-color:#ef5350"></i>0%</span>
   </span>
   <a href="swing.html">Swing channel &amp; signals →</a>
+  <span id="refreshSlot" style="display:inline-flex;gap:6px;align-items:center"></span>
   <span class="meta" id="updated"></span>
 </header>
 <div class="grid" id="grid"></div>
@@ -73,8 +74,9 @@
   The <b>100%</b> line is parallel to it and touches the highest daily high (the peak furthest above the 50% line on the log scale). The <b>0%</b> line is parallel and touches the lowest daily low.
   <b>75%</b> sits halfway between 50% and 100%; <b>25%</b> halfway between 0% and 50% (halfway on the log scale).
   <b>Position</b> = where the latest close sits: 0% on the trough line, 50% on the regression line, 100% on the peak line.
-  R² shows how well a straight trend fits (1 = perfect). Prices are unadjusted daily OHLC from Yahoo Finance, refreshed each weekday evening. Hover a chart to read values. Not financial advice.
+  R² shows how well a straight trend fits (1 = perfect). Prices are unadjusted daily OHLC from Yahoo Finance, refreshed every weekday at 5:35 PM Singapore time (or on demand with <b>⟳ Update data</b>). Hover a chart to read values. Not financial advice.
 </footer>
+<script src="refresh.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -259,14 +261,23 @@ function renderTables() {
 function select(c) { cur = c; try { localStorage.setItem("chanBank", c); } catch(e) {}
   [...$("banks").children].forEach(b => b.classList.toggle("on", b.dataset.c === c)); render(); }
 
+// Load every stock from `base` (the site's data/ folder, or the repo at its newest commit) and redraw charts + tables.
+async function loadAll(base) {
+  const got = {};
+  await Promise.all(BANKS.map(async ([c]) => { try { const r = await fetch(`${base}${c}.json`, { cache:"no-cache" }); if (r.ok) { const d = await r.json(); if (d.length) got[c] = d; } } catch(e) {} }));
+  if (!Object.keys(got).length) throw new Error("no price files found");
+  Object.assign(DATA, got);
+  for (const [c, nm] of BANKS) if (DATA[c] && !$("banks").querySelector(`[data-c="${c}"]`)) {
+    const b = document.createElement("button"); b.textContent = nm; b.dataset.c = c; b.onclick = () => select(c); $("banks").appendChild(b); }
+  select(DATA[cur] ? cur : (Object.keys(DATA)[0] || "D05"));
+  renderTables();
+}
 async function init() {
   for (const [l, m] of PERIODS) makePanel(l === "6M" ? "6 months" : l.replace("Y"," years"), m);
-  await Promise.all(BANKS.map(async ([c]) => { try { const r = await fetch(`data/${c}.json`, { cache:"no-cache" }); if (r.ok) DATA[c] = await r.json(); } catch(e) {} }));
-  for (const [c, nm] of BANKS) if (DATA[c]) { const b = document.createElement("button"); b.textContent = nm; b.dataset.c = c; b.onclick = () => select(c); $("banks").appendChild(b); }
-  try { const m = await (await fetch("data/meta.json", { cache:"no-cache" })).json(); $("updated").textContent = "Prices updated " + m.updated_utc + " UTC"; } catch(e) {}
   const want = (new URLSearchParams(location.search).get("s") || localStorage.getItem("chanBank") || "D05").toUpperCase();
-  select(DATA[want] ? want : (Object.keys(DATA)[0] || "D05"));
-  renderTables();
+  cur = want;
+  try { await loadAll("data/"); } catch(e) { render(); renderTables(); }
+  DataRefresh.init(loadAll);
 }
 let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => panels.forEach(drawPanel), 100); });
 init();

@@ -22,8 +22,14 @@ Interactive linear regression channel charts for **DBS (D05)**, **OCBC (O39)**, 
 | `swing.html` | Swing channel with signals and backtest |
 | `data/*.json` | Daily prices, ~10 years, refreshed by the Action |
 | `scripts/fetch_data.py` | Pulls prices from Yahoo Finance (chart API, yfinance fallback) |
-| `.github/workflows/update-data.yml` | Runs the update every weekday at 18:30 SGT |
+| `refresh.js` | **⟳ Update data** button (both pages) and auto pick-up of new prices while a page is open |
+| `.github/workflows/update-data.yml` | Runs the update every weekday at 17:35 SGT, and on demand |
 | `pine/` | TradingView Pine Script indicator + backtest of the same rules |
+
+## Updating prices
+- **Scheduled:** the GitHub Action runs every weekday at **5:35 PM Singapore time**. Open pages check for new prices every 5 minutes and redraw by themselves.
+- **On demand:** click **⟳ Update data** at the top of either page. The first time, click ⚙ and paste a fine-grained GitHub token (only this repo, *Actions: Read and write*). It is saved only in your browser. The button then starts the Action, waits ~1 minute and redraws every chart and table. Without a token, *Just reload latest data* redraws from the newest prices already in the repo.
+- GitHub can start scheduled runs 5–30 minutes late at busy times.
 
 ## One-time setup
 1. **Settings → Actions → General → Workflow permissions**: *Read and write permissions* → Save.

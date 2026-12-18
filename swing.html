@@ -58,6 +58,7 @@
     <span><i class="sw" style="background:#5c6773"></i>±2σ</span>
     <span><i class="sw" style="background:#f5a623"></i>Current channel</span>
   </span>
+  <span id="refreshSlot" style="display:inline-flex;gap:6px;align-items:center"></span>
 </header>
 <details>
   <summary>Signal &amp; filter settings</summary>
@@ -88,6 +89,7 @@
     </footer>
   </aside>
 </main>
+<script src="refresh.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -98,16 +100,17 @@ let raw = [], bars = [], R = null, tf = "D";
 const view = { start:0, end:0 };
 
 // ───────── data ─────────
-async function loadSymbol(code) {
-  showMsg("Loading " + code + "…");
+async function loadSymbol(code, base = "data/", quiet = false) {
+  if (!quiet) showMsg("Loading " + code + "…");
   try {
-    const r = await fetch("data/" + code + ".json", { cache:"no-cache" });
+    const r = await fetch(base + code + ".json", { cache:"no-cache" });
     if (!r.ok) throw new Error(r.status);
     raw = await r.json();
     if (!raw.length) throw new Error("empty");
     showMsg("");
     rebuild(true);
   } catch (e) {
+    if (quiet) throw e;   // a refresh that fails keeps the chart that is already on screen
     raw = []; bars = []; R = null; draw(); renderPanel();
     showMsg("No price data for " + code + " yet.<br><br>On GitHub, open <b>Actions → Update price data → Run workflow</b> to download it, " +
             "then reload this page.<br>Or choose <b>Upload CSV…</b> to load a Yahoo-style CSV (Date,Open,High,Low,Close).");
@@ -381,9 +384,10 @@ $("csv").addEventListener("change", async () => { const f = $("csv").files[0]; i
   const o = $("sym").querySelector('option[value="CSV"]'); o.textContent = f.name; showMsg(raw.length ? "" : "Could not read that CSV."); rebuild(true); });
 document.querySelectorAll("header input, details input, details select").forEach(el => el.addEventListener("change", () => rebuild(false)));
 window.addEventListener("resize", resize);
-fetch("data/meta.json", { cache:"no-cache" }).then(r => r.ok ? r.json() : null).then(m => { if (m) $("updated").textContent = "Data updated " + m.updated_utc + " UTC."; }).catch(() => {});
 const qs = new URLSearchParams(location.search); if (qs.get("s")) $("sym").value = qs.get("s").toUpperCase(); if (qs.get("tf") === "W") $("tf").children[1].click();
 setLenDefault(); resize(); loadSymbol($("sym").value);
+// "Update data" button + auto pick-up of the 5:35 PM SGT update: reload the stock on screen (an uploaded CSV stays as is).
+DataRefresh.init(async base => { const v = $("sym").value; if (v !== "CSV") await loadSymbol(v, base, true); });
 </script>
 </body>
 </html>
